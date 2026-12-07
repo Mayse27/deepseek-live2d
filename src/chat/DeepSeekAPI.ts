@@ -10,6 +10,9 @@ export interface ChatOptions {
   stream?: boolean;
 }
 
+/** 上游返回空内容时的替代台词（多数是内容安全静默拦截，不是断线） */
+const BLOCKED_REPLY = '……这句话好像卡住了，我这边没接到。换个说法再讲一次？';
+
 /** 无 key 时的通用兜底台词，按好感度档位分语气 */
 const GENERIC_REPLIES: Record<string, string[]> = {
   初识: [
@@ -175,7 +178,14 @@ export class DeepSeekAPI {
       }
 
       const data = await response.json();
-      const reply = data.choices[0]?.message?.content || '……';
+      const reply = (data.choices[0]?.message?.content || '').trim();
+      if (!reply) {
+        if (this.conversationHistory[this.conversationHistory.length - 1]?.role === 'user') {
+          this.conversationHistory.pop();
+        }
+        console.warn('[DeepSeekAPI] 上游返回空内容（多半被内容安全拦了）');
+        return BLOCKED_REPLY;
+      }
       this.conversationHistory.push({ role: 'assistant', content: reply });
       return reply;
     } catch (err) {
@@ -223,8 +233,19 @@ export class DeepSeekAPI {
       reader.releaseLock();
     }
 
-    this.conversationHistory.push({ role: 'assistant', content: fullReply });
-    return fullReply;
+    const text = fullReply.trim();
+    if (!text) {
+      // 有些 OpenAI 兼容端点会「静默拦截」：HTTP 200，但内容被内容安全过滤成空。
+      // 这里不把空回复写进历史、也不让界面上留一个空气泡，成对收回用户那句。
+      if (this.conversationHistory[this.conversationHistory.length - 1]?.role === 'user') {
+        this.conversationHistory.pop();
+      }
+      console.warn('[DeepSeekAPI] 上游返回空内容（多半被内容安全拦了）');
+      return BLOCKED_REPLY;
+    }
+
+    this.conversationHistory.push({ role: 'assistant', content: text });
+    return text;
   }
 
   private getFallbackReply(input: string): string {
